@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'ECS Task Definition for RAG Embedder'
+
+Resources:
+  RagEmbedderTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: rag-embedder
+      TaskRoleArn: !Sub arn:aws:iam::${AWS::AccountId}:role/ecs-embedding-task-role
+      ExecutionRoleArn: !Sub arn:aws:iam::${AWS::AccountId}:role/ecs-embedding-task-execution-role
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '1024'
+      Memory: '2048'
+      ContainerDefinitions:
+        - Name: rag-embedder
+          Image: rushabhufo/rag-embedder:latest
+          Essential: true
+          Cpu: 0
+          Environment:
+            - Name: OTEL_EXPORTER_OTLP_PROTOCOL
+              Value: grpc
+            - Name: OTEL_RESOURCE_ATTRIBUTES
+              Value: service.name=ecs-embedding-worker,service.namespace=vector-platform
+            - Name: POLL_INTERVAL
+              Value: '10'
+            - Name: SECRET_NAME
+              Value: pinecone-config
+            - Name: QUEUE_URL
+              Value: <your SQS url>
+            - Name: REGION
+              Value: us-east-1
+            - Name: OTEL_EXPORTER_OTLP_ENDPOINT
+              Value: http://127.0.0.1:4317
+          PortMappings:
+            - ContainerPort: 8000
+              HostPort: 8000
+              Name: rag-embedder-8000-tcp
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/rag-embedder
+              awslogs-create-group: 'true'
+              awslogs-region: us-east-1
+              awslogs-stream-prefix: ecs
+          MountPoints: []
+          SystemControls: []
+          VolumesFrom: []
+        - Name: adot-collector
+          Image: rushabhufo/otel-collector-custom:latest
+          Essential: true
+          Cpu: 0
+          Environment: []
+          PortMappings:
+            - ContainerPort: 9464
+              HostPort: 9464
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/adot
+              awslogs-create-group: 'true'
+              awslogs-region: us-east-1
+              awslogs-stream-prefix: otel
+          MountPoints: []
+          SystemControls: []
+          VolumesFrom: []
+      Volumes:
+        - Name: otel-config
+          Host: {}
+
+Outputs:
+  TaskDefinitionArn:
+    Description: ARN of the ECS Task Definition
+    Value: !Ref RagEmbedderTaskDefinition
+    Export:
+      Name: !Sub '${AWS::StackName}-TaskDefinitionArn'

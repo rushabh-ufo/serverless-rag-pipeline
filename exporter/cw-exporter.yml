@@ -1,0 +1,55 @@
+region: us-east-1
+
+metrics:
+  - aws_namespace: VectorDBPlatform
+    aws_metric_name: TextExtractionInvocations
+    aws_statistics: [Sum]
+    period_seconds: 5000
+    delay_seconds: 300
+
+  - aws_namespace: VectorDBPlatform
+    aws_metric_name: TextExtractionSuccess
+    aws_statistics: [Sum]
+    period_seconds: 5000
+    delay_seconds: 300
+
+  - aws_namespace: VectorDBPlatform
+    aws_metric_name: TextExtractionDurationMs
+    aws_statistics: [Average, Maximum]
+    period_seconds: 5000
+    delay_seconds: 300
+
+  - aws_namespace: VectorDBPlatform
+    aws_metric_name: EmbeddingChunks
+    aws_statistics: [Sum]
+    period_seconds: 5000
+    delay_seconds: 600
+
+  - aws_namespace: RAGPlatform
+    aws_metric_name: PineconeQueryLatencyMs
+    aws_dimensions: [service]
+    aws_statistics: [Average]
+    period_seconds: 5000
+    delay_seconds: 300
+
+  - aws_namespace: RAGPlatform
+    aws_metric_name: MatchesReturned
+    aws_dimensions: [service]
+    aws_statistics: [Sum]
+    period_seconds: 5000
+    delay_seconds: 300
+
+  - aws_namespace: RAGPlatform
+    aws_metric_name: TotalQueryLatencyMs
+    aws_dimensions: [service]
+    aws_statistics: [Average]
+    period_seconds: 60
+    delay_seconds: 300
+
+  - aws_namespace: RAGPlatform
+    aws_metric_name: LLMAnswerLatencyMs
+    aws_dimensions: [service]
+    aws_statistics: [Average]
+    period_seconds: 5000
+    delay_seconds: 300
+

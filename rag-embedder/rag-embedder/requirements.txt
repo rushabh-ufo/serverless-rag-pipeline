@@ -1,0 +1,8 @@
+boto3
+pinecone
+pinecone-client>=5.0.0
+torch==2.0.1
+numpy==1.24.3
+sentencepiece==0.1.99
+sentence-transformers==2.2.2
+prometheus_client

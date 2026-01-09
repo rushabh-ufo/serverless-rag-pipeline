@@ -1,0 +1,370 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  rag-sample
+
+  Sample SAM Template for rag-sample
+
+Globals:
+  Function:
+    Timeout: 3
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+  Api:
+    TracingEnabled: true
+
+
+Resources:
+  TextExtractorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: llmops-text-extractor
+      Handler: app.lambda_handler
+      CodeUri: text_extract_function/
+      Runtime: python3.14
+      Timeout: 30
+      MemorySize: 512
+      Policies:
+        - AmazonS3FullAccess
+        - AmazonTextractFullAccess
+        - CloudWatchFullAccess
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - aps:RemoteWrite
+                - aps:QueryMetrics
+                - aps:GetSeries
+                - aps:GetLabels
+                - aps:GetMetricMetadata
+              Resource: "*"
+      Environment:
+        Variables:
+          OUTPUT_PREFIX: processed/
+      Events:
+        S3FileUpload:
+          Type: S3
+          Properties:
+            Bucket: !Ref InputBucket
+            Events: s3:ObjectCreated:Put
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+      AutoPublishAlias: live
+      Architectures:
+        - x86_64
+
+  InputBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub llmops-text-extractor-input-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  ApplicationResourceGroup:
+    Type: AWS::ResourceGroups::Group
+    Properties:
+      Name:
+        Fn::Sub: ApplicationInsights-SAM-${AWS::StackName}
+      ResourceQuery:
+        Type: CLOUDFORMATION_STACK_1_0
+
+  ApplicationInsightsMonitoring:
+    Type: AWS::ApplicationInsights::Application
+    Properties:
+      ResourceGroupName:
+        Ref: ApplicationResourceGroup
+      AutoConfigurationEnabled: 'true'
+
+  RetrievalApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: RAG-Retrieval-API
+      StageName: prod
+      Cors:
+        AllowMethods: "'POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+
+  RetrievalLambda:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: rag-retrieval-lambda
+      Handler: app.lambda_handler
+      CodeUri: query_function/
+      Description: Lambda for retrieving contextual answers from Pinecone using Bedrock
+      Runtime: python3.14
+      Timeout: 300
+      MemorySize: 1024
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - CloudWatchFullAccess
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - aps:RemoteWrite
+                - aps:QueryMetrics
+                - aps:GetSeries
+                - aps:GetLabels
+                - aps:GetMetricMetadata
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Sub arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:pinecone-config*
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /query
+            Method: post
+            RestApiId: !Ref RetrievalApi
+
+ 
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: LaunchEcsTaskLambda-Role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: LambdaEcsRunTaskPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ecs:RunTask
+                  - ecs:DescribeTasks
+                Resource: "*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: "*"
+              - Effect: Allow
+                Action: 
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - aps:RemoteWrite
+                  - aps:QueryMetrics
+                  - aps:GetSeries
+                  - aps:GetLabels
+                  - aps:GetMetricMetadata
+                Resource: "*"
+
+  RagEmbedderTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: rag-embedder
+      TaskRoleArn: !Ref ECSTaskRole
+      ExecutionRoleArn: !Ref ECSTaskExecutionRole
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      Cpu: '1024'
+      Memory: '2048'
+      ContainerDefinitions:
+        - Name: rag-embedder
+          Image: rushabhufo/rag-embedder:latest
+          Essential: true
+          Cpu: 0
+          Environment:
+            - Name: OTEL_EXPORTER_OTLP_PROTOCOL
+              Value: grpc
+            - Name: OTEL_RESOURCE_ATTRIBUTES
+              Value: service.name=ecs-embedding-worker,service.namespace=vector-platform
+            - Name: POLL_INTERVAL
+              Value: '10'
+            - Name: SECRET_NAME
+              Value: pinecone-config
+            - Name: QUEUE_URL
+              Value: https://sqs.us-east-1.amazonaws.com/975050196195/rag-embeddings-queue
+            - Name: REGION
+              Value: us-east-1
+            - Name: OTEL_EXPORTER_OTLP_ENDPOINT
+              Value: http://127.0.0.1:4317
+          PortMappings:
+            - ContainerPort: 8000
+              HostPort: 8000
+              Name: rag-embedder-8000-tcp
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/rag-embedder
+              awslogs-create-group: 'true'
+              awslogs-region: us-east-1
+              awslogs-stream-prefix: ecs
+          MountPoints: []
+          SystemControls: []
+          VolumesFrom: []
+        - Name: adot-collector
+          Image: rushabhufo/otel-collector-custom:latest
+          Essential: true
+          Cpu: 0
+          Environment: []
+          PortMappings:
+            - ContainerPort: 9464
+              HostPort: 9464
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: /ecs/adot
+              awslogs-create-group: 'true'
+              awslogs-region: us-east-1
+              awslogs-stream-prefix: otel
+          MountPoints: []
+          SystemControls: []
+          VolumesFrom: []
+      Volumes:
+        - Name: otel-config
+          Host: {}
+
+
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ecs-embedding-task-execution-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: ExtraSecretsAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: "*"   # Optional: tighten if needed
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "*"
+
+  SQSQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: rag-embeddings-queue
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 120
+
+  ECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: ecs-embedding-task-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: AllowAPSData
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - aps:RemoteWrite
+                  - aps:QueryMetrics
+                  - aps:GetSeries
+                  - aps:GetLabels
+                  - aps:GetMetricMetadata
+                Resource: "*"
+        - PolicyName: S3ReadAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: S3Read
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: "arn:aws:s3:::*/*"
+        - PolicyName: SQSAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SQSReadDelete
+                Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt SQSQueue.Arn
+        - PolicyName: SecretsAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SecretsManager
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: <Secrets-manager ARN>
+        - PolicyName: BedrockInvoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BedrockPermissions
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource: "*"
+        - PolicyName: CloudWatchLogsOptional
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CWLogs
+                Effect: Allow
+                Action:
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                  - cloudwatch:PutMetricData
+                Resource: "*"
+
+
+Outputs:
+  ApiUrl:
+    Description: "Invoke URL for Retrieval API"
+    Value: !Sub "https://${RetrievalApi}.execute-api.${AWS::Region}.amazonaws.com/prod/query"
+  LambdaName:
+    Value: !Ref RetrievalLambda
+
+
+  
